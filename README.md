@@ -45,7 +45,24 @@ python3 viltrox_9mm_correct.py correct "/path/to/photos/*.RAF" \
 
 RAF files are decoded in sRGB with the camera's recorded white balance. TIFF output uses 16 bits per channel. Corrected data cannot be written back as camera RAW data.
 
-## Create JPEG Output
+## Correct JPEG Files
+
+```bash
+python3 viltrox_9mm_correct.py correct "/path/to/photos/*.JPG" \
+  --model ptlens \
+  --preset viltrox-9mm-lensfun \
+  --lens-model "AF 9/2.8 XF" \
+  --crop \
+  --output-format jpeg \
+  --jpeg-quality 95 \
+  --output-dir corrected-jpeg
+```
+
+Change `*.JPG` to match the filename extension used by your images, such as `*.JPEG` or `*.jpg`.
+
+The lens filter is optional, but it prevents this profile from being applied to photographs made with another lens. If a JPEG no longer contains its original EXIF `LensModel`, omit `--lens-model`; otherwise, the script skips that file. Avoid correcting a JPEG that was already distortion-corrected by the camera or another editor.
+
+## Create JPEG Output from RAF
 
 ```bash
 python3 viltrox_9mm_correct.py correct "/path/to/photos/*.RAF" \
