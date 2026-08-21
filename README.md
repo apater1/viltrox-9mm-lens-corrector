@@ -13,6 +13,7 @@ Two implementations are included:
 - Manual PTLens coefficients
 - Fujifilm RAF decoding through RawPy
 - EXIF/RAW lens-model filtering
+- EXIF, XMP, IPTC, ICC profile, and capture timestamp preservation
 - Automatic border cropping
 - 16-bit TIFF and JPEG output
 - Lossless TIFF compression with Deflate, LZW, or no compression
@@ -27,6 +28,32 @@ python3 -m venv .venv
 source .venv/bin/activate
 python3 -m pip install -r requirements.txt
 ```
+
+Metadata preservation also requires [ExifTool](https://exiftool.org/). On macOS with Homebrew:
+
+```bash
+brew install exiftool
+```
+
+On Debian or Ubuntu:
+
+```bash
+sudo apt install libimage-exiftool-perl
+```
+
+## Metadata Preservation
+
+Metadata preservation is enabled by default for both scripts. After writing the corrected pixels, the scripts copy writable EXIF, XMP, IPTC, the ICC color profile, and the original filesystem modification time from the source image. This works for both raster and RAF sources, so capture date, camera, lens, exposure, copyright, keywords, and GPS data are retained when the output format supports them.
+
+Embedded thumbnails and previews are not copied because they would still show the uncorrected original. Orientation is normalized and the EXIF pixel dimensions are updated to match the corrected, possibly cropped output.
+
+To intentionally create an output without metadata, add:
+
+```bash
+--no-preserve-metadata
+```
+
+If ExifTool is installed under a custom name or path, use `--exiftool /path/to/exiftool`.
 
 ## Correct RAF Files
 

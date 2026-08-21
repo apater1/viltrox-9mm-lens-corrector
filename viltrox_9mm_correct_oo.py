@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from metadata_utils import copy_image_metadata, find_exiftool
+
 try:
     import cv2
 except ModuleNotFoundError:
@@ -101,6 +103,8 @@ class OutputOptions:
     suffix: str = "_corrected"
     jpeg_quality: int = 95
     tiff_compression: str = "deflate"
+    preserve_metadata: bool = True
+    exiftool: str = "exiftool"
 
     def __post_init__(self) -> None:
         if self.output_format not in {"auto", "tiff", "jpeg"}:
@@ -330,6 +334,14 @@ class ImageWriter:
                 )
         if not cv2.imwrite(str(destination), image, write_options):
             raise RuntimeError(f"Could not write corrected image: {destination}")
+        if self.options.preserve_metadata:
+            copy_image_metadata(
+                source,
+                destination,
+                width=image.shape[1],
+                height=image.shape[0],
+                executable=self.options.exiftool,
+            )
         return destination
 
 
@@ -351,6 +363,8 @@ class CorrectionBatch:
         if not paths:
             raise RuntimeError("No input images found.")
         self.decoder.validate_dependencies(paths, lens_filter=self.lens_model is not None)
+        if self.writer.options.preserve_metadata:
+            find_exiftool(self.writer.options.exiftool)
 
         written = 0
         for path in paths:
@@ -459,6 +473,17 @@ def build_parser() -> argparse.ArgumentParser:
         default="deflate",
         help="Lossless TIFF compression (default: deflate).",
     )
+    correct.add_argument(
+        "--no-preserve-metadata",
+        action="store_false",
+        dest="preserve_metadata",
+        help="Do not copy EXIF, XMP, IPTC, ICC, or file timestamps to corrected images.",
+    )
+    correct.add_argument(
+        "--exiftool",
+        default="exiftool",
+        help="ExifTool executable name or path (default: exiftool).",
+    )
     return parser
 
 
@@ -472,6 +497,8 @@ def main(argv: list[str] | None = None) -> int:
             suffix=args.suffix,
             jpeg_quality=args.jpeg_quality,
             tiff_compression=args.tiff_compression,
+            preserve_metadata=args.preserve_metadata,
+            exiftool=args.exiftool,
         )
         batch = CorrectionBatch(
             decoder=ImageDecoder(),

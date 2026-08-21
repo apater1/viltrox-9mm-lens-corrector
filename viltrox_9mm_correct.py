@@ -51,6 +51,8 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
+from metadata_utils import copy_image_metadata, find_exiftool
+
 try:
     import cv2
     import numpy as np
@@ -685,6 +687,8 @@ def command_correct(args: argparse.Namespace) -> int:
         not is_raw_image(path) for path in paths
     )
     require_dependencies(require_metadata=needs_raster_metadata, require_raw=has_raw_inputs)
+    if args.preserve_metadata:
+        find_exiftool(args.exiftool)
 
     if args.lens_model is not None:
         matching_paths: list[Path] = []
@@ -734,6 +738,14 @@ def command_correct(args: argparse.Namespace) -> int:
         ok = cv2.imwrite(str(out_path), corrected, write_options)
         if not ok:
             raise RuntimeError(f"Could not write corrected image: {out_path}")
+        if args.preserve_metadata:
+            copy_image_metadata(
+                path,
+                out_path,
+                width=corrected.shape[1],
+                height=corrected.shape[0],
+                executable=args.exiftool,
+            )
         written += 1
         print(f"Wrote {out_path}")
 
@@ -779,6 +791,17 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("deflate", "lzw", "none"),
         default="deflate",
         help="Lossless TIFF compression (default: deflate).",
+    )
+    correct.add_argument(
+        "--no-preserve-metadata",
+        action="store_false",
+        dest="preserve_metadata",
+        help="Do not copy EXIF, XMP, IPTC, ICC, or file timestamps to corrected images.",
+    )
+    correct.add_argument(
+        "--exiftool",
+        default="exiftool",
+        help="ExifTool executable name or path (default: exiftool).",
     )
     correct.add_argument(
         "--lens-model",
