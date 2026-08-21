@@ -1,0 +1,22 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Never commit source photographs or generated outputs.
+*.RAF
+*.raf
+*.JPG
+*.JPEG
+*.jpg
+*.jpeg
+*.TIF
+*.TIFF
+*.tif
+*.tiff
+*.PNG
+*.png
+*.WEBP
+*.webp
+corrected*/
