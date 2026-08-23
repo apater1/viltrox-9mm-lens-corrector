@@ -89,7 +89,15 @@ Change `*.JPG` to match the filename extension used by your images, such as `*.J
 
 The lens filter is optional, but it prevents this profile from being applied to photographs made with another lens. If a JPEG no longer contains its original EXIF `LensModel`, omit `--lens-model`; otherwise, the script skips that file. Avoid correcting a JPEG that was already distortion-corrected by the camera or another editor.
 
-## Create JPEG Output from RAF
+## Export RAF to JPEG with Metadata
+
+Make sure ExifTool is installed and available before running the correction:
+
+```bash
+exiftool -ver
+```
+
+Then correct every RAF file in the source directory and export the results as JPEG files:
 
 ```bash
 python3 viltrox_9mm_correct.py correct "/path/to/photos/*.RAF" \
@@ -100,6 +108,18 @@ python3 viltrox_9mm_correct.py correct "/path/to/photos/*.RAF" \
   --output-format jpeg \
   --jpeg-quality 95 \
   --output-dir corrected-jpeg
+```
+
+No metadata option is needed: preservation is enabled by default. For each output JPEG, the script uses ExifTool to copy all writable metadata supported by JPEG, including the original capture date, camera and lens details, exposure settings, GPS, copyright, keywords, and ICC color profile. It also preserves the source file's modification time.
+
+The output dimensions and orientation are rewritten to describe the corrected, cropped image. RAW-only data and embedded previews cannot be transferred to JPEG; previews are deliberately omitted because they contain the uncorrected image. Finder's file creation and last-opened timestamps are filesystem properties and are not part of the embedded photographic metadata.
+
+For example, inspect an exported file with:
+
+```bash
+exiftool -DateTimeOriginal -Make -Model -LensModel -FNumber \
+  -ExposureTime -FocalLength -ISO -GPSPosition \
+  corrected-jpeg/DSCF5926_corrected.jpg
 ```
 
 ## Manual Coefficients
