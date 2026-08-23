@@ -97,7 +97,9 @@ Make sure ExifTool is installed and available before running the correction:
 exiftool -ver
 ```
 
-Then correct every RAF file in the source directory and export the results as JPEG files:
+Then choose either implementation below to correct every RAF file in the source directory and export the results as JPEG files. Both preserve metadata in the same way.
+
+### Functional implementation
 
 ```bash
 python3 viltrox_9mm_correct.py correct "/path/to/photos/*.RAF" \
@@ -109,6 +111,23 @@ python3 viltrox_9mm_correct.py correct "/path/to/photos/*.RAF" \
   --jpeg-quality 95 \
   --output-dir corrected-jpeg
 ```
+
+The functional script also includes checkerboard calibration and supports standard, fisheye, and PTLens correction models.
+
+### Object-oriented implementation
+
+```bash
+python3 viltrox_9mm_correct_oo.py correct "/path/to/photos/*.RAF" \
+  --model ptlens \
+  --preset viltrox-9mm-lensfun \
+  --lens-model "AF 9/2.8 XF" \
+  --crop \
+  --output-format jpeg \
+  --jpeg-quality 95 \
+  --output-dir corrected-jpeg
+```
+
+The object-oriented script provides the same focused PTLens correction workflow through the `PTLensProfile`, `ImageDecoder`, `PTLensCorrector`, `ImageWriter`, and `CorrectionBatch` classes.
 
 No metadata option is needed: preservation is enabled by default. For each output JPEG, the script uses ExifTool to copy all writable metadata supported by JPEG, including the original capture date, camera and lens details, exposure settings, GPS, copyright, keywords, and ICC color profile. It also preserves the source file's modification time.
 
@@ -134,9 +153,9 @@ python3 viltrox_9mm_correct.py correct image.jpg \
   --output-dir corrected
 ```
 
-## Object-Oriented Version
+## Object-Oriented TIFF Example
 
-The object-oriented script exposes `PTLensProfile`, `ImageDecoder`, `PTLensCorrector`, `ImageWriter`, and `CorrectionBatch` classes. Its command-line options mirror the primary correction workflow:
+The object-oriented script can also produce compressed 16-bit TIFF output:
 
 ```bash
 python3 viltrox_9mm_correct_oo.py correct "/path/to/photos/*.RAF" \
