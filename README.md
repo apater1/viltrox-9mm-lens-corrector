@@ -9,6 +9,26 @@ Two implementations are included:
 
 A third module, `fuji_lens.py`, decodes the Fujifilm maker-note lens correction splines discussed in [Fujifilm's `GeometricDistortionParams`, decoded](#fujifilms-geometricdistortionparams-decoded). It is an inspection and building-block tool; neither correction script applies that table yet.
 
+## Contents
+
+- [Features](#features)
+- [Installation](#installation)
+- [Tests](#tests)
+- [Metadata Preservation](#metadata-preservation)
+- [Correct RAF Files](#correct-raf-files)
+- [Correct JPEG Files](#correct-jpeg-files)
+- [Export RAF to JPEG with Metadata](#export-raf-to-jpeg-with-metadata)
+- [Manual Coefficients](#manual-coefficients)
+- [Object-Oriented TIFF Example](#object-oriented-tiff-example)
+- [TIFF Size](#tiff-size)
+- [Output Zoom and Border Cropping](#output-zoom-and-border-cropping)
+- [Checkerboard Calibration](#checkerboard-calibration)
+- [Profile](#profile)
+- [What the RAF geometry measurements show](#what-the-raf-geometry-measurements-show)
+- [Fujifilm's `GeometricDistortionParams`, decoded](#fujifilms-geometricdistortionparams-decoded)
+
+If you only want to correct photographs, read [Correct RAF Files](#correct-raf-files) and [Output Zoom and Border Cropping](#output-zoom-and-border-cropping). The last two sections are analysis: they explain what was measured on a real frame, why a previously shipped preset was removed, and why the available profiles should not be trusted blindly.
+
 ## Features
 
 - Built-in Viltrox 9mm Lensfun/PTLens profile
@@ -184,6 +204,69 @@ python3 viltrox_9mm_correct_oo.py correct "/path/to/photos/*.RAF" \
 
 A full-resolution 6032 x 4028 RGB image contains about 146 MB of uncompressed 16-bit pixel data. Deflate is the recommended lossless TIFF compression, but detailed or noisy photographs may still exceed 100 MB. JPEG quality 95 is a practical choice for finished images.
 
+## Output Zoom and Border Cropping
+
+Correcting barrel distortion moves the corners outward, past the edge of the source pixels. Without `--crop` those areas are filled with black. With `--crop` the script finds the largest centred crop of the same aspect ratio that contains only genuine remapped pixels, keeping a 4 px interpolation margin.
+
+`--ptlens-scale` controls the output zoom and defaults to `1`:
+
+- **Greater than 1** samples *inside* the output radius. The output covers a wider angle, so more field of view survives, and no black border appears. The trade-off is that the corners are interpolated from a smaller source area.
+- **Exactly 1** keeps the output the same size as the input. This is the sharpest setting, but a thin black border remains at the corners.
+- **Less than 1** samples *outside* the output radius. The output covers a narrower angle, so it crops and zooms in, and the border grows.
+
+Measured at 6032x4028 with the default `viltrox-9mm-lensfun` preset:
+
+| `--ptlens-scale` | Output with `--crop` | Area kept | Black border without `--crop` |
+|---|---|---|---|
+| 0.95 | 5667x3784 | 88.3% | yes |
+| 1.00 (default) | 5966x3984 | 97.8% | yes |
+| 1.0125 | 6026x4024 | 99.8% | no |
+| 1.015 and above | 6032x4028 | 100% | no |
+
+The default therefore costs about 2% of the frame to `--crop`. `--ptlens-scale 1.015` is the smallest value measured that keeps the full output size with no border at this resolution; larger values add interpolation without returning any more frame. The exact threshold shifts slightly with resolution because the 4 px crop margin is absolute.
+
+`--ptlens-scale` applies to both presets and to manual coefficients, must be greater than zero, and is independent of `--crop`: the scale decides how much of the scene the output covers, and `--crop` decides whether the invalid border is trimmed away.
+
+## Checkerboard Calibration
+
+The presets describe an average copy of this lens, and the measurements below show that neither is confirmed against this particular frame. Calibrating your own copy is the only evidence-backed route, since individual lens copies vary. Calibration is available in the functional script only.
+
+Photograph a printed checkerboard at the resolution you normally shoot. Take 15-30 frames with the board at different positions, tilts, and distances, keeping the whole board visible in every frame and covering the corners as well as the centre. Every calibration image must have the same pixel dimensions; mismatched sizes are skipped with a message.
+
+```bash
+python3 viltrox_9mm_correct.py calibrate "calib/*.jpg" \
+  --pattern 9x6 \
+  --square-size 24 \
+  --output viltrox_9mm_profile.json
+```
+
+- `--pattern` is the number of **inner corners**, not squares. A board with 10x7 squares has 9x6 inner corners. Required.
+- `--square-size` may be in any unit -- mm, cm, inches. The unit only affects the reported scale, not the distortion coefficients. Defaults to `1.0`.
+- `--model standard` is the default pinhole model, and it is the one that matches this lens: the AF 9mm f/2.8 is rectilinear, not a fisheye. `--model fisheye` calibrates with OpenCV's equidistant model instead. Its polynomial can sometimes fit an ultra-wide rectilinear lens more stably than the pinhole model's, but it is not the physically correct projection here, so treat any fisheye profile as empirical and compare the RMS error of both before choosing. `--rational` switches the standard model to OpenCV's k1-k6 rational variant, which adds flexibility at the cost of needing more and better-spread frames.
+- `--min-images` is the minimum number of usable boards, default `10`. Frames where the board is not found are skipped, and the command fails if too few remain.
+- `--output` defaults to `viltrox_9mm_profile.json`.
+
+The command reports how many images it used and the RMS reprojection error, which is the number to judge the calibration by:
+
+```text
+Wrote viltrox_9mm_profile.json
+Images used: 22
+RMS reprojection error: 0.3184
+```
+
+The profile is written as JSON with the camera matrix, distortion coefficients, RMS error, the images used, and the board geometry. Correct with it using `--profile`:
+
+```bash
+python3 viltrox_9mm_correct.py correct "/path/to/photos/*.RAF" \
+  --profile viltrox_9mm_profile.json \
+  --crop \
+  --output-format tiff \
+  --tiff-compression deflate \
+  --output-dir corrected-calibrated
+```
+
+`--profile` is read before anything else, so it takes precedence: the `model` field inside the JSON decides which correction is applied, and `--model`, `--preset`, and the manual `--ptlens-*` coefficients are ignored. Do not combine `--profile` with `--model ptlens`.
+
 ## Profile
 
 The default built-in profile uses these Lensfun/PTLens coefficients:
@@ -225,7 +308,7 @@ python3 viltrox_9mm_correct.py correct "/path/to/photos/*.RAF" \
 
 Use the default `viltrox-9mm-lensfun` preset unless you have compared the two. If the `-r2` preset removes barrel distortion more completely with no corner stretching introduced by interpolation, it is likely the better fit for your copy of the lens, since individual lenses vary.
 
-### What the RAF geometry measurements show
+## What the RAF geometry measurements show
 
 An earlier revision of this README recommended a third preset, `viltrox-9mm-fitted` (`a=0.128373, b=-0.239888, c=0.106287` at `--ptlens-scale 0.989463`), fitted by maximising gradient-magnitude NCC against an Affinity Photo export of `pics/DSCF7414.RAF`. **That preset has been removed from both scripts.** Re-measuring the same transform with a displacement estimator that was validated against known synthetic shifts showed the preset explains about 2% of it, and the NCC table quoted for it could not be reproduced. The measurements below replace both.
 
@@ -266,7 +349,7 @@ The three Fujifilm strengths are scalar multiples of one another, so they share 
 - Affinity Photo is closed source with its own lens database, so its export is evidence about *its* profile, not proof about the lens. Do not fit a preset to it -- that is what produced the removed `viltrox-9mm-fitted`.
 - Gradient-magnitude NCC over image blocks is not a sound fitting objective. It rewards overall texture alignment, which a global scale and mild sharpening can raise, and it is insensitive to the few-pixel radial displacements that actually characterise distortion. Measure displacements instead, then fit.
 
-### Fujifilm's `GeometricDistortionParams`, decoded
+## Fujifilm's `GeometricDistortionParams`, decoded
 
 The X-T20 does record a manufacturer correction table for this lens, because Viltrox reports itself as `LensModel: AF 9/2.8 XF` and the body treats it as a native XF lens. The layout and interpretation below come from the two open-source consumers of these tags -- RawTherapee `rtengine/lensmetadata.cc` (`FujiMetadataLensCorrection`) and darktable `src/iop/lens.cc` (`CORRECTION_TYPE_FUJI`) -- which agree with each other.
 
@@ -292,7 +375,7 @@ For `pics/DSCF7414.RAF` the knots are `0, 0.1, ... 1.0` and the distortion perce
 
 **So the manufacturer table is real and correctly decoded, but it is not confirmed as the right correction for this lens.** The camera did not apply it to its own JPEG, and Affinity applied roughly a quarter of it. Verify the result on your own frames before relying on it.
 
-#### Reading these tags with `fuji_lens.py`
+### Reading these tags with `fuji_lens.py`
 
 `fuji_lens.py` implements the interpretation above. It needs ExifTool, and NumPy only for the map builder:
 
