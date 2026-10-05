@@ -39,6 +39,9 @@ RAF workflow (16-bit TIFF by default; use --output-format jpeg for JPEG):
 The PTLens preset uses the Viltrox AF 9mm f/2.8 Z/E/XF distortion coefficients
 from Lensfun's current database:
   a=0.0381805, b=-0.1074494, c=0.0720635
+
+A second preset, viltrox-9mm-lensfun-r2, carries a newer unmerged proposal:
+  a=0.04527, b=-0.13471, c=0.10417
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ import glob
 import json
 import math
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
@@ -80,6 +84,15 @@ TIFF_COMPRESSION_VALUES = {
     "deflate": 8,
 }
 VILTROX_LENSFUN_PTLENS = {"a": 0.0381805, "b": -0.1074494, "c": 0.0720635}
+# Proposed in lensfun/lensfun PR #2822 ("Update Viltrox 9mm", opened 2026-06-28,
+# closed unmerged 2026-08-24). These values are NOT in any Lensfun release, so the
+# preset above remains the default and the authoritative one.
+VILTROX_LENSFUN_R2_PTLENS = {"a": 0.04527, "b": -0.13471, "c": 0.10417}
+# A third preset, "viltrox-9mm-fitted", was briefly shipped here. It was fitted
+# against an Affinity export of one frame and has been removed: re-measuring that
+# transform with template matching showed it explains about 2% of the displacement
+# field, and the NCC table quoted for it could not be reproduced. Read the README
+# section "What the RAF geometry measurements show" before fitting a preset this way.
 PTLENS_PRESETS = {
     "viltrox-9mm-lensfun": {
         "lens": "Viltrox AF 9mm f/2.8 Z/E/XF",
@@ -87,7 +100,14 @@ PTLENS_PRESETS = {
         "cropfactor": 1.534,
         "source": "Lensfun data/db/misc.xml",
         "ptlens_coefficients": VILTROX_LENSFUN_PTLENS,
-    }
+    },
+    "viltrox-9mm-lensfun-r2": {
+        "lens": "Viltrox AF 9mm f/2.8 Z/E/XF",
+        "focal": 9.0,
+        "cropfactor": 1.534,
+        "source": "Lensfun PR #2822 (unmerged, unverified)",
+        "ptlens_coefficients": VILTROX_LENSFUN_R2_PTLENS,
+    },
 }
 
 
@@ -384,6 +404,7 @@ def ptlens_profile_from_args(args: argparse.Namespace, width: int, height: int) 
     if args.preset:
         preset = PTLENS_PRESETS[args.preset]
         coeffs = dict(preset["ptlens_coefficients"])
+        scale = 1.0 if args.ptlens_scale is None else args.ptlens_scale
         profile = {
             "lens": preset["lens"],
             "model": "ptlens",
@@ -393,7 +414,7 @@ def ptlens_profile_from_args(args: argparse.Namespace, width: int, height: int) 
             "source": preset["source"],
             "ptlens_coefficients": coeffs,
             "ptlens_normalization": "larger-image-dimension",
-            "ptlens_scale": args.ptlens_scale,
+            "ptlens_scale": scale,
         }
     else:
         values = {"a": args.ptlens_a, "b": args.ptlens_b, "c": args.ptlens_c}
@@ -409,7 +430,7 @@ def ptlens_profile_from_args(args: argparse.Namespace, width: int, height: int) 
             "image_size": [width, height],
             "ptlens_coefficients": {name: float(value) for name, value in values.items()},
             "ptlens_normalization": "larger-image-dimension",
-            "ptlens_scale": args.ptlens_scale,
+            "ptlens_scale": 1.0 if args.ptlens_scale is None else args.ptlens_scale,
         }
     return profile
 
@@ -497,18 +518,18 @@ def undistort_fisheye(
     return corrected
 
 
-def undistort_ptlens(image: np.ndarray, coeffs: dict, scale: float, crop: bool) -> np.ndarray:
-    if scale <= 0:
-        raise RuntimeError("--ptlens-scale must be greater than zero.")
-
-    height, width = image.shape[:2]
+def build_ptlens_maps(
+    height: int,
+    width: int,
+    a: float,
+    b: float,
+    c: float,
+    scale: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the forward PTLens remap maps for an image of the given size."""
     center_x = width / 2.0
     center_y = height / 2.0
     norm = max(width, height) / 2.0
-
-    a = float(coeffs["a"])
-    b = float(coeffs["b"])
-    c = float(coeffs["c"])
 
     yy, xx = np.indices((height, width), dtype=np.float32)
     x_u = (xx - center_x) / (norm * scale)
@@ -523,10 +544,46 @@ def undistort_ptlens(image: np.ndarray, coeffs: dict, scale: float, crop: bool) 
 
     map_x = center_x + (xx - center_x) * radial_scale / scale
     map_y = center_y + (yy - center_y) * radial_scale / scale
+    return map_x, map_y
+
+
+# The remap maps depend only on the image size and the distortion polynomial, so every
+# photo from the same camera resolves identical maps. Building them dominated the cost
+# of a correction (~70% of the total at 6032x4028), so they are memoised and reused.
+# The cache is capped at two entries to bound memory: each map pair is about 185 MB at
+# full resolution. Returned arrays are marked read-only to keep cached state immutable.
+@lru_cache(maxsize=2)
+def cached_ptlens_maps(
+    height: int,
+    width: int,
+    a: float,
+    b: float,
+    c: float,
+    scale: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    map_x, map_y = build_ptlens_maps(height, width, a, b, c, scale)
+    map_x = map_x.astype(np.float32, copy=False)
+    map_y = map_y.astype(np.float32, copy=False)
+    map_x.flags.writeable = False
+    map_y.flags.writeable = False
+    return map_x, map_y
+
+
+def undistort_ptlens(image: np.ndarray, coeffs: dict, scale: float, crop: bool) -> np.ndarray:
+    if scale <= 0:
+        raise RuntimeError("--ptlens-scale must be greater than zero.")
+
+    height, width = image.shape[:2]
+
+    a = float(coeffs["a"])
+    b = float(coeffs["b"])
+    c = float(coeffs["c"])
+
+    map_x, map_y = cached_ptlens_maps(height, width, a, b, c, scale)
     corrected = cv2.remap(
         image,
-        map_x.astype(np.float32),
-        map_y.astype(np.float32),
+        map_x,
+        map_y,
         interpolation=cv2.INTER_LANCZOS4,
         borderMode=cv2.BORDER_CONSTANT,
     )
@@ -747,7 +804,7 @@ def command_correct(args: argparse.Namespace) -> int:
                 executable=args.exiftool,
             )
         written += 1
-        print(f"Wrote {out_path}")
+        print(f"Wrote {out_path.resolve()}")
 
     print(f"Corrected {written} image(s)")
     return 0
@@ -843,8 +900,12 @@ def build_parser() -> argparse.ArgumentParser:
     correct.add_argument(
         "--ptlens-scale",
         type=float,
-        default=1.0,
-        help="PTLens output zoom. 1 keeps size; >1 crops/zooms in; <1 preserves more field.",
+        default=None,
+        help=(
+            "PTLens output zoom. 1 keeps the output size; >1 samples inside the output "
+            "radius and preserves more field of view; <1 samples outside it and "
+            "crops/zooms in. Defaults to 1."
+        ),
     )
     correct.set_defaults(func=command_correct)
 

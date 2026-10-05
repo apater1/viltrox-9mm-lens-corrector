@@ -10,6 +10,11 @@ Examples:
   python3 viltrox_9mm_correct_oo.py correct image.RAF \
     --ptlens-a 0.0381805 --ptlens-b -0.1074494 --ptlens-c 0.0720635 \
     --crop --output-format jpeg --jpeg-quality 95 --output-dir corrected
+
+Presets:
+
+  viltrox-9mm-lensfun      shipped Lensfun coefficients (default)
+  viltrox-9mm-lensfun-r2   unmerged lensfun PR #2822 proposal
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import argparse
 import glob
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
@@ -94,6 +100,31 @@ class PTLensProfile:
             c=0.0720635,
             scale=scale,
         )
+
+    @classmethod
+    def viltrox_lensfun_r2(cls, scale: float = 1.0) -> "PTLensProfile":
+        """Proposed in lensfun/lensfun PR #2822, which was closed unmerged.
+
+        Kept for comparison against :meth:`viltrox_lensfun`; the shipped Lensfun
+        database does not contain these coefficients.
+        """
+        return cls(
+            name="Viltrox AF 9mm f/2.8 Z/E/XF (Lensfun PR #2822, unmerged)",
+            a=0.04527,
+            b=-0.13471,
+            c=0.10417,
+            scale=scale,
+        )
+
+
+# A third preset, "viltrox-9mm-fitted", was briefly shipped here. It was fitted
+# against an Affinity export of one frame and has been removed: re-measuring that
+# transform with template matching showed it explains about 2% of the displacement
+# field. Read the README section "What the RAF geometry measurements show".
+PTLENS_PRESETS = {
+    "viltrox-9mm-lensfun": PTLensProfile.viltrox_lensfun,
+    "viltrox-9mm-lensfun-r2": PTLensProfile.viltrox_lensfun_r2,
+}
 
 
 @dataclass(frozen=True)
@@ -228,37 +259,60 @@ class ImageDecoder:
         return clean_metadata_text(value)
 
 
+# The remap maps depend only on the image size and the distortion polynomial, so every
+# photo from the same camera resolves identical maps. Building them dominated the cost
+# of a correction (~70% of the total at 6032x4028), so they are memoised and reused.
+# The cache is capped at two entries to bound memory: each map pair is about 185 MB at
+# full resolution. Returned arrays are marked read-only to keep cached state immutable.
+@lru_cache(maxsize=2)
+def _cached_maps(height, width, scale, a, b, c):
+    map_x, map_y = PTLensCorrector._build_maps(width, height, scale, a, b, c)
+    map_x = map_x.astype(np.float32, copy=False)
+    map_y = map_y.astype(np.float32, copy=False)
+    map_x.flags.writeable = False
+    map_y.flags.writeable = False
+    return map_x, map_y
+
+
 class PTLensCorrector:
     def __init__(self, profile: PTLensProfile, crop: bool = False) -> None:
         self.profile = profile
         self.crop = crop
 
-    def correct(self, image):
-        height, width = image.shape[:2]
+    @staticmethod
+    def _build_maps(width, height, scale, a, b, c):
         center_x = width / 2.0
         center_y = height / 2.0
         norm = max(width, height) / 2.0
 
         yy, xx = np.indices((height, width), dtype=np.float32)
-        x_u = (xx - center_x) / (norm * self.profile.scale)
-        y_u = (yy - center_y) / (norm * self.profile.scale)
+        x_u = (xx - center_x) / (norm * scale)
+        y_u = (yy - center_y) / (norm * scale)
         r_u = np.sqrt(x_u * x_u + y_u * y_u)
 
-        factor = (
-            self.profile.a * r_u**3
-            + self.profile.b * r_u**2
-            + self.profile.c * r_u
-            + (1.0 - self.profile.a - self.profile.b - self.profile.c)
-        )
+        factor = a * r_u**3 + b * r_u**2 + c * r_u + (1.0 - a - b - c)
         radial_scale = np.ones_like(r_u, dtype=np.float32)
         np.divide(r_u * factor, r_u, out=radial_scale, where=r_u > 1e-8)
 
-        map_x = center_x + (xx - center_x) * radial_scale / self.profile.scale
-        map_y = center_y + (yy - center_y) * radial_scale / self.profile.scale
+        map_x = center_x + (xx - center_x) * radial_scale / scale
+        map_y = center_y + (yy - center_y) * radial_scale / scale
+        return map_x, map_y
+
+    def correct(self, image):
+        height, width = image.shape[:2]
+        scale = self.profile.scale
+        map_x, map_y = _cached_maps(
+            height,
+            width,
+            scale,
+            self.profile.a,
+            self.profile.b,
+            self.profile.c,
+        )
         corrected = cv2.remap(
             image,
-            map_x.astype(np.float32),
-            map_y.astype(np.float32),
+            map_x,
+            map_y,
             interpolation=cv2.INTER_LANCZOS4,
             borderMode=cv2.BORDER_CONSTANT,
         )
@@ -385,7 +439,7 @@ class CorrectionBatch:
                 print(f"Using {path}: lens model {decoded.lens_model!r}")
             corrected = self.corrector.correct(decoded.pixels)
             destination = self.writer.write(path, corrected)
-            print(f"Wrote {destination}")
+            print(f"Wrote {destination.resolve()}")
             written += 1
 
         if written == 0 and self.lens_model is not None:
@@ -428,6 +482,7 @@ class CorrectionBatch:
 
 def profile_from_args(args: argparse.Namespace) -> PTLensProfile:
     manual = (args.ptlens_a, args.ptlens_b, args.ptlens_c)
+    scale = 1.0 if args.ptlens_scale is None else args.ptlens_scale
     if any(value is not None for value in manual):
         if any(value is None for value in manual):
             raise RuntimeError("Provide all of --ptlens-a, --ptlens-b, and --ptlens-c.")
@@ -436,9 +491,9 @@ def profile_from_args(args: argparse.Namespace) -> PTLensProfile:
             a=args.ptlens_a,
             b=args.ptlens_b,
             c=args.ptlens_c,
-            scale=args.ptlens_scale,
+            scale=scale,
         )
-    return PTLensProfile.viltrox_lensfun(scale=args.ptlens_scale)
+    return PTLENS_PRESETS[args.preset](scale=scale)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -449,13 +504,22 @@ def build_parser() -> argparse.ArgumentParser:
     correct.add_argument("--model", choices=("ptlens",), default="ptlens")
     correct.add_argument(
         "--preset",
-        choices=("viltrox-9mm-lensfun",),
+        choices=sorted(PTLENS_PRESETS),
         default="viltrox-9mm-lensfun",
     )
     correct.add_argument("--ptlens-a", type=float)
     correct.add_argument("--ptlens-b", type=float)
     correct.add_argument("--ptlens-c", type=float)
-    correct.add_argument("--ptlens-scale", type=float, default=1.0)
+    correct.add_argument(
+        "--ptlens-scale",
+        type=float,
+        default=None,
+        help=(
+            "PTLens output zoom. 1 keeps the output size; >1 samples inside the output "
+            "radius and preserves more field of view; <1 samples outside it and "
+            "crops/zooms in. Defaults to 1."
+        ),
+    )
     correct.add_argument("--lens-model", help="Required embedded lens model, such as AF 9/2.8 XF.")
     correct.add_argument("--crop", action="store_true", help="Crop correction borders.")
     correct.add_argument("--output-dir", default="corrected")
